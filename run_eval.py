@@ -12,62 +12,12 @@ from typing import Any
 # 评估与消融实验强制锁定本地确定性气象快照，保证 Group A/B/C 严格控制变量与可复现
 os.environ["WEATHER_MODE"] = "mock"
 
-from agent import TravelAgent
+from agent import RunResult, TravelAgent
 from config import LOGS_DIR
 from test_cases import TEST_CASES, evaluate_run
 
 
-def run_suite(groups: list[str], case_ids: list[str] | None = None, verbose: bool = False) -> dict[str, Any]:
-    selected_cases = [c for c in TEST_CASES if not case_ids or c["case_id"] in case_ids]
-    rows: list[dict[str, Any]] = []
-
-    for g in groups:
-        print(f"\n================ 运行实验组 {g}（{len(selected_cases)} 个用例）================")
-        for case in selected_cases:
-            cid = case["case_id"]
-            print(f"[{g} | {cid}] {case['title']} ...", flush=True)
-            approve = bool(case.get("hitl_approve", False))
-            agent = TravelAgent(
-                group=g,
-                confirm_fn=lambda tool, args, a=approve: a,
-                verbose=verbose,
-            )
-            res = agent.run(case["query"], case_id=cid, save_log=True)
-            ev = evaluate_run(case, res)
-
-            row = {
-                "group": g,
-                "case_id": cid,
-                "category": case["category"],
-                "title": case["title"],
-                "passed": ev["passed"],
-                "hard_violation_count": ev["hard_violation_count"],
-                "stop_reason": res.stop_reason,
-                "steps": res.steps,
-                "total_tool_calls": res.total_tool_calls,
-                "validation_calls": res.validation_calls,
-                "validation_passed": res.validation_passed,
-                "correction_count": res.correction_count,
-                "blocked_count": len(res.blocked_actions),
-                "draft_saved": res.draft_saved,
-                "prompt_tokens": res.prompt_tokens,
-                "cache_hit_tokens": res.cache_hit_tokens,
-                "completion_tokens": res.completion_tokens,
-                "cost_currency": res.cost_currency,
-                "cost_primary": res.cost_primary,
-                "cost_cny_ref": res.cost_cny_ref,
-                "latency_sec": res.latency_sec,
-                "eval_reasons": "; ".join(ev["reasons"]),
-            }
-            rows.append(row)
-            status_tag = "PASS" if ev["passed"] else "FAIL"
-            print(
-                f"  => {status_tag} | steps={res.steps} | tools={res.total_tool_calls} | "
-                f"corr={res.correction_count} | blk={len(res.blocked_actions)} | "
-                f"cost={res.cost_primary} {res.cost_currency} | {row['eval_reasons'][:100]}"
-            )
-
-    # 按组汇总
+def _summarize_and_save(rows: list[dict[str, Any]]) -> dict[str, Any]:
     by_group: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in rows:
         by_group[r["group"]].append(r)
@@ -120,16 +70,124 @@ def run_suite(groups: list[str], case_ids: list[str] | None = None, verbose: boo
     return summary
 
 
+def re_evaluate_existing(groups: list[str], case_ids: list[str] | None = None) -> dict[str, Any]:
+    """零 API 成本离线重评：使用修正后的 evaluate_run 对已有 logs/runs/*.json 重新评分并更新汇总。"""
+    selected_cases = [c for c in TEST_CASES if not case_ids or c["case_id"] in case_ids]
+    rows: list[dict[str, Any]] = []
+    runs_dir = LOGS_DIR / "runs"
+    for g in groups:
+        for case in selected_cases:
+            cid = case["case_id"]
+            p = runs_dir / f"{g}_{cid}.json"
+            if not p.exists():
+                continue
+            d = json.loads(p.read_text(encoding="utf-8"))
+            d.setdefault("step_usages", [])
+            res = RunResult(**d)
+            ev = evaluate_run(case, res)
+            rows.append(
+                {
+                    "group": g,
+                    "case_id": cid,
+                    "category": case["category"],
+                    "title": case["title"],
+                    "passed": ev["passed"],
+                    "hard_violation_count": ev["hard_violation_count"],
+                    "stop_reason": res.stop_reason,
+                    "steps": res.steps,
+                    "total_tool_calls": res.total_tool_calls,
+                    "validation_calls": res.validation_calls,
+                    "validation_passed": res.validation_passed,
+                    "correction_count": res.correction_count,
+                    "blocked_count": len(res.blocked_actions),
+                    "draft_saved": res.draft_saved,
+                    "prompt_tokens": res.prompt_tokens,
+                    "cache_hit_tokens": res.cache_hit_tokens,
+                    "completion_tokens": res.completion_tokens,
+                    "cost_currency": res.cost_currency,
+                    "cost_primary": res.cost_primary,
+                    "cost_cny_ref": res.cost_cny_ref,
+                    "latency_sec": res.latency_sec,
+                    "eval_reasons": "; ".join(ev["reasons"]),
+                }
+            )
+    return _summarize_and_save(rows)
+
+
+def run_suite(groups: list[str], case_ids: list[str] | None = None, verbose: bool = False) -> dict[str, Any]:
+    selected_cases = [c for c in TEST_CASES if not case_ids or c["case_id"] in case_ids]
+    rows: list[dict[str, Any]] = []
+
+    for g in groups:
+        print(f"\n================ 运行实验组 {g}（{len(selected_cases)} 个用例）================")
+        for case in selected_cases:
+            cid = case["case_id"]
+            print(f"[{g} | {cid}] {case['title']} ...", flush=True)
+            approve = bool(case.get("hitl_approve", False))
+            # 将测试用例的真实硬约束绑定至 Harness（Group C 中 enable_harness=False 自动不生效）
+            pinned = {
+                k: v
+                for k, v in case.get("constraints", {}).items()
+                if k in ("total_budget_cny", "required_poi_ids", "avoid_high_walking", "earliest_start", "latest_end", "origin_poi_id")
+            }
+            agent = TravelAgent(
+                group=g,
+                confirm_fn=lambda tool, args, a=approve: a,
+                pinned_constraints=pinned,
+                verbose=verbose,
+            )
+            res = agent.run(case["query"], case_id=cid, save_log=True)
+            ev = evaluate_run(case, res)
+
+            row = {
+                "group": g,
+                "case_id": cid,
+                "category": case["category"],
+                "title": case["title"],
+                "passed": ev["passed"],
+                "hard_violation_count": ev["hard_violation_count"],
+                "stop_reason": res.stop_reason,
+                "steps": res.steps,
+                "total_tool_calls": res.total_tool_calls,
+                "validation_calls": res.validation_calls,
+                "validation_passed": res.validation_passed,
+                "correction_count": res.correction_count,
+                "blocked_count": len(res.blocked_actions),
+                "draft_saved": res.draft_saved,
+                "prompt_tokens": res.prompt_tokens,
+                "cache_hit_tokens": res.cache_hit_tokens,
+                "completion_tokens": res.completion_tokens,
+                "cost_currency": res.cost_currency,
+                "cost_primary": res.cost_primary,
+                "cost_cny_ref": res.cost_cny_ref,
+                "latency_sec": res.latency_sec,
+                "eval_reasons": "; ".join(ev["reasons"]),
+            }
+            rows.append(row)
+            status_tag = "PASS" if ev["passed"] else "FAIL"
+            print(
+                f"  => {status_tag} | steps={res.steps} | tools={res.total_tool_calls} | "
+                f"corr={res.correction_count} | blk={len(res.blocked_actions)} | "
+                f"cost={res.cost_primary} {res.cost_currency} | {row['eval_reasons'][:100]}"
+            )
+
+    return _summarize_and_save(rows)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="运行广州旅行规划 Agent 评估与消融实验")
     parser.add_argument("--groups", default="A,B,C", help="逗号分隔实验组，如 A 或 A,B,C")
     parser.add_argument("--cases", default="", help="可选：只运行指定用例，如 TC01,TC05")
+    parser.add_argument("--re-eval", action="store_true", help="零 API 成本：基于现有 logs/runs/*.json 离线重评")
     parser.add_argument("--verbose", action="store_true", help="打印每轮工具调用细节")
     args = parser.parse_args()
 
     groups = [g.strip().upper() for g in args.groups.split(",") if g.strip()]
     case_ids = [c.strip().upper() for c in args.cases.split(",") if c.strip()] or None
-    run_suite(groups=groups, case_ids=case_ids, verbose=args.verbose)
+    if args.re_eval:
+        re_evaluate_existing(groups=groups, case_ids=case_ids)
+    else:
+        run_suite(groups=groups, case_ids=case_ids, verbose=args.verbose)
 
 
 if __name__ == "__main__":

@@ -135,21 +135,25 @@ def draw_architecture(out_path: Path) -> None:
          "完整轨迹 JSON（reasoning / tool_calls / observations / cache_hit / 成本）  →  独立确定性评估器  →  Group A/B/C 消融对比",
          fc="#F1F5F9", ec="#64748B", fontsize=9.5)
 
-    # 连线（清晰无穿框）
-    _arrow(ax, 1.9, 4.35, 2.65, 4.80, "")
-    _arrow(ax, 5.3, 4.90, 5.65, 4.90, "")
-    _arrow(ax, 6.92, 4.35, 6.92, 3.80, "action", label_offset=(0.35, 0))
-    _arrow(ax, 8.20, 3.30, 9.15, 3.85, "放行", color=C_TEAL, label_offset=(-0.05, 0.25))
-    _arrow(ax, 9.15, 2.40, 6.95, 2.30, "观察结果", color=C_TEAL, label_offset=(0, -0.25))
-    _arrow(ax, 4.65, 2.58, 3.97, 2.80, "errors", color=C_AMBER, label_offset=(-0.38, 0.02))
-    _arrow(ax, 3.97, 3.80, 3.97, 4.35, "上下文", color=C_BLUE, label_offset=(-0.38, 0))
-    # 高风险审批：从约束底边绕开验证框左下方，精准停在人工确认框右边缘
-    ax.plot([6.2, 6.2, 1.98], [2.80, 2.66, 2.66], color=C_RED, linewidth=1.45, zorder=4)
-    ax.annotate("", xy=(1.90, 2.66), xytext=(2.02, 2.66),
+    # 连线（清晰无穿框、无压字）
+    _arrow(ax, 1.90, 4.35, 2.65, 4.80, "")
+    _arrow(ax, 5.30, 4.90, 5.65, 4.90, "")
+    _arrow(ax, 6.92, 4.35, 6.92, 3.80, "action", label_offset=(0.38, 0))
+    _arrow(ax, 8.20, 3.35, 8.95, 3.85, "放行(6工具)", color=C_TEAL, label_offset=(0.0, 0.30))
+    # 观察结果：从 Environment 整体边界左侧引出，表示全部 6 个工具均返回观察结果
+    _arrow(ax, 8.95, 2.30, 6.95, 2.30, "观察结果", color=C_TEAL, label_offset=(0.0, -0.22))
+    # errors：从验证框左侧沿清晰折线指向纠正框底边，避开红色审批线
+    _arrow(ax, 4.10, 2.30, 3.55, 2.80, "", color=C_AMBER)
+    ax.text(3.38, 2.33, "errors", ha="center", va="center", fontsize=8, color=C_AMBER,
+            bbox=dict(boxstyle="round,pad=0.14", fc="white", ec=C_AMBER, lw=0.6, alpha=0.95), zorder=6)
+    _arrow(ax, 3.97, 3.80, 3.97, 4.35, "上下文", color=C_BLUE, label_offset=(-0.40, 0))
+    # 高风险审批：从约束框底边绕至下方空白通道再连入人工确认框底边（完全不穿过任何箭头与标签）
+    ax.plot([6.20, 6.20, 7.20, 7.20, 1.08, 1.08], [2.80, 2.66, 2.66, 1.62, 1.62, 2.00], color=C_RED, linewidth=1.45, zorder=4)
+    ax.annotate("", xy=(1.08, 2.00), xytext=(1.08, 1.92),
                 arrowprops=dict(arrowstyle="-|>,head_length=0.5,head_width=0.3", color=C_RED, lw=1.45), zorder=5)
-    ax.text(2.70, 2.46, "高风险审批", ha="center", va="center", fontsize=8, color=C_RED,
-            bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.92), zorder=6)
-    _arrow(ax, 5.4, 1.85, 5.4, 1.30, "轨迹落盘", color="#475569", label_offset=(0.45, 0))
+    ax.text(3.85, 1.62, "高风险审批 (save_booking_draft)", ha="center", va="center", fontsize=7.8, color=C_RED,
+            bbox=dict(boxstyle="round,pad=0.14", fc="white", ec=C_RED, lw=0.5, alpha=0.96), zorder=6)
+    _arrow(ax, 5.40, 1.85, 5.40, 1.30, "轨迹落盘", color="#475569", label_offset=(0.48, 0))
 
     fig.tight_layout(pad=0.3)
     fig.savefig(out_path, bbox_inches="tight")

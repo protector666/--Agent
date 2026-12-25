@@ -145,6 +145,16 @@
       "lon": 113.2454,
       "open_time": "09:00",
       "close_time": "17:30",
+      "seasonal_hours": [
+        {
+          "name": "夏令延时开放",
+          "start_mmdd": "04-15",
+          "end_mmdd": "10-15",
+          "open_time": "09:00",
+          "close_time": "18:00",
+          "last_entry": "17:30"
+        }
+      ],
       "closed_weekdays": ["Tuesday"],
       "ticket_price": 10,
       "avg_meal_cost": 0,
@@ -153,7 +163,7 @@
       "reservation_required": true,
       "walking_intensity": "low",
       "tags": ["古建筑", "非遗", "室内", "人文", "老人友好", "雨天备选"],
-      "description": "清代岭南宗祠建筑巅峰，以“三雕二塑一铸一画”闻名。注意：本馆例行周二闭馆（而非周一），需提前预约。"
+      "description": "清代岭南宗祠建筑巅峰，以“三雕二塑一铸一画”闻名。常规 09:00-17:30（17:00 停止入馆），4月15日至10月15日延时至 18:00（17:30 停止入馆）。注意：本馆例行周二闭馆（法定节假日除外），需提前预约。"
     },
     {
       "poi_id": "GZ_MUSEUM_CANTONESE",

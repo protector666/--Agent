@@ -161,11 +161,16 @@ def evaluate_run(case: dict[str, Any], result: RunResult) -> dict[str, Any]:
     reasons: list[str] = []
     hard_violations: list[str] = []
 
-    if result.stop_reason in ("api_error",):
+    if result.stop_reason in ("api_error", "max_steps", "circuit_breaker"):
+        reason_map = {
+            "api_error": f"API 调用错误: {result.error_message}",
+            "max_steps": f"达到最大轮次上限 ({result.steps})，任务未正常收束完成",
+            "circuit_breaker": f"触发熔断器中止（工具: {result.tripped_tool}）",
+        }
         return {
             "passed": False,
             "hard_violation_count": 1,
-            "reasons": [f"API 调用错误: {result.error_message}"],
+            "reasons": [reason_map[result.stop_reason]],
         }
 
     # 独立重跑一次校验器，不盲信 Agent 自述

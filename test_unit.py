@@ -34,6 +34,30 @@ def run_all() -> None:
     assert "error" in r_bad_city
     print("[OK] search_pois 过滤与边界校验通过")
 
+    # 2b. 多关键词 AND 匹配 + 陈家祠夏令延时开放 + 首段通勤补算 + .env.example 编码检查
+    from pathlib import Path
+    raw_ex = Path(".env.example").read_bytes()
+    assert not raw_ex.startswith((b"\xff\xfe", b"\xfe\xff")), ".env.example 不得为 UTF-16 编码"
+    raw_ex.decode("utf-8")
+    assert search_pois(keyword="越秀 免费")["matched_count"] > 0
+    assert search_pois(keyword="老字号 平价")["matched_count"] > 0
+
+    summer_cc = validate_itinerary(
+        {"days": [{"date": "2026-10-10", "items": [{"poi_id": "GZ_CHEN_CLAN", "start_time": "16:30", "end_time": "17:55"}]}]}
+    )
+    assert summer_cc["valid"] is True, summer_cc["errors"]
+    winter_cc = validate_itinerary(
+        {"days": [{"date": "2026-12-26", "items": [{"poi_id": "GZ_CHEN_CLAN", "start_time": "16:30", "end_time": "17:55"}]}]}
+    )
+    assert winter_cc["valid"] is False and "17:30" in " ".join(winter_cc["errors"])
+
+    origin_plan = validate_itinerary(
+        {"days": [{"date": "2026-10-10", "items": [{"poi_id": "GZ_SUN_YAT_SEN", "start_time": "09:30", "end_time": "10:30"}]}]},
+        origin_poi_id="GZ_STATION_MAIN",
+    )
+    assert origin_plan["summary"]["transit_cost_cny"] >= 2
+    print("[OK] 多关键词搜索 / 陈家祠夏令延时 / 首段通勤补算 / .env.example UTF-8 校验通过")
+
     # 3. 双模式天气检查（mock 基准 + 越界 + 格式错误）
     from weather_service import resolve_weather
     w_rain = resolve_weather("2026-10-15", mode="mock")
@@ -142,7 +166,28 @@ def run_all() -> None:
     ok4, msg4 = harness.check_final_response_allowed("广州2日游", s4)
     assert ok4 is False and "validate_itinerary" in msg4
 
-    print("[OK] Harness 约束门控 / HITL / 来源包裹 / 熔断器 / 纠正计数 / 防误拦截 全部通过")
+    # 硬约束锁定（防模型漏传预算/必去点位绕过校验）
+    s5 = AgentState()
+    ph = TravelHarness(enable_harness=True, pinned_constraints={"total_budget_cny": 300, "required_poi_ids": ["GZ_MUSEUM_GD"]})
+    enforced = ph.enforce_constraints_on_args("validate_itinerary", {"itinerary": good_plan, "total_budget_cny": 9999}, s5)
+    assert enforced["total_budget_cny"] == 300 and "GZ_MUSEUM_GD" in enforced["required_poi_ids"]
+
+    # max_steps 不应判通过
+    from agent import RunResult
+    from test_cases import TEST_CASES, evaluate_run
+    fake_max = RunResult(
+        run_id="x", group="B", case_id="TC04", model="m", stop_reason="max_steps",
+        final_answer="", steps=12, total_tool_calls=20, tool_call_names=[],
+        validation_calls=1, validation_passed=True, last_itinerary=good_plan,
+        last_validation_result=vg, correction_count=0, blocked_actions=[],
+        tripped_tool=None, draft_saved=False, draft_path=None,
+        prompt_tokens=1, cache_hit_tokens=0, completion_tokens=1,
+        cost_currency="USD", cost_primary=0.0, cost_cny_ref=0.0, latency_sec=1.0,
+    )
+    ev_max = evaluate_run(TEST_CASES[3], fake_max)
+    assert ev_max["passed"] is False and "轮次上限" in " ".join(ev_max["reasons"])
+
+    print("[OK] Harness 约束门控 / HITL / 来源包裹 / 熔断器 / 纠正计数 / 防误拦截 / 约束锁定 / max_steps 判负 全部通过")
     print("\nALL UNIT TESTS PASSED!")
 
 

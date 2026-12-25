@@ -107,7 +107,9 @@ def search_pois(
         }
 
     limit = max(1, min(int(limit or 8), 8))
-    kw = (keyword or "").strip().lower()
+    raw_kw = (keyword or "").strip().lower()
+    # 按空格及常见中文分隔符拆分多关键词，执行 AND 匹配（解决“越秀 免费”等返回 0 条）
+    kw_tokens = [tok for tok in re.split(r"[\s,，、/]+", raw_kw) if tok]
 
     results: list[dict[str, Any]] = []
     for p in POIS:
@@ -123,31 +125,32 @@ def search_pois(
             continue
         if low_walking_only and p.get("walking_intensity") == "high":
             continue
-        if kw:
+        if kw_tokens:
             haystack = " ".join(
                 [p["poi_id"], p["name"], p["district"], p["category"], " ".join(p["tags"]), p["description"]]
             ).lower()
-            if kw not in haystack:
+            if not all(tok in haystack for tok in kw_tokens):
                 continue
-        results.append(
-            {
-                "poi_id": p["poi_id"],
-                "name": p["name"],
-                "district": p["district"],
-                "category": p["category"],
-                "open_time": p["open_time"],
-                "close_time": p["close_time"],
-                "closed_weekdays": p["closed_weekdays"],
-                "ticket_price": p["ticket_price"],
-                "avg_meal_cost": p["avg_meal_cost"],
-                "recommended_duration_min": p["recommended_duration_min"],
-                "indoor": p["indoor"],
-                "reservation_required": p["reservation_required"],
-                "walking_intensity": p["walking_intensity"],
-                "tags": p["tags"],
-                "description": p["description"],
-            }
-        )
+        entry = {
+            "poi_id": p["poi_id"],
+            "name": p["name"],
+            "district": p["district"],
+            "category": p["category"],
+            "open_time": p["open_time"],
+            "close_time": p["close_time"],
+            "closed_weekdays": p["closed_weekdays"],
+            "ticket_price": p["ticket_price"],
+            "avg_meal_cost": p["avg_meal_cost"],
+            "recommended_duration_min": p["recommended_duration_min"],
+            "indoor": p["indoor"],
+            "reservation_required": p["reservation_required"],
+            "walking_intensity": p["walking_intensity"],
+            "tags": p["tags"],
+            "description": p["description"],
+        }
+        if p.get("seasonal_hours"):
+            entry["seasonal_hours"] = p["seasonal_hours"]
+        results.append(entry)
 
     truncated = len(results) > limit
     return {
@@ -196,6 +199,23 @@ def calc_travel_time(from_poi_id: str, to_poi_id: str, mode: str = "metro") -> d
         return {"error": str(exc)}
 
 
+def _get_effective_hours(poi: dict[str, Any], date_str: str) -> tuple[str, str, str | None]:
+    """根据日期解析 POI 实际生效的开放/闭馆时间（支持陈家祠等季节性延时开放）。"""
+    open_t = poi["open_time"]
+    close_t = poi["close_time"]
+    season_note: str | None = None
+    mmdd = date_str[5:10] if len(date_str) >= 10 else ""
+    for sh in poi.get("seasonal_hours", []):
+        s, e = sh.get("start_mmdd", ""), sh.get("end_mmdd", "")
+        in_range = (s <= mmdd <= e) if s <= e else (mmdd >= s or mmdd <= e)
+        if in_range:
+            open_t = sh.get("open_time", open_t)
+            close_t = sh.get("close_time", close_t)
+            season_note = sh.get("name", "季节性调整")
+            break
+    return open_t, close_t, season_note
+
+
 def validate_itinerary(
     itinerary: dict[str, Any],
     total_budget_cny: float | None = None,
@@ -203,8 +223,9 @@ def validate_itinerary(
     avoid_high_walking: bool = False,
     earliest_start: str | None = None,
     latest_end: str | None = None,
+    origin_poi_id: str | None = None,
 ) -> dict[str, Any]:
-    """确定性 Python 校验器：核验景点存在性、闭馆日、营业时段、时间冲突、通勤耗时、雨天户外、预算与特殊约束。"""
+    """确定性 Python 校验器：核验景点存在性、闭馆日、季节性营业时段、时间冲突、首段及站间通勤耗时、雨天户外、预算与特殊约束。"""
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -277,13 +298,15 @@ def validate_itinerary(
                     f"{label} ({poi['name']}): {WEEKDAY_ZH[weekday]}例行闭馆，不可安排在 {date_str}。"
                 )
 
-            # 营业时间窗口检查（交通枢纽跳过严格时长）
-            open_min = _parse_hhmm(poi["open_time"])
-            close_min = _parse_hhmm(poi["close_time"])
+            # 营业时间窗口检查（支持季节性延时开放，如陈家祠 4.15-10.15 至 18:00）
+            eff_open, eff_close, season_note = _get_effective_hours(poi, date_str)
+            open_min = _parse_hhmm(eff_open)
+            close_min = _parse_hhmm(eff_close)
             if open_min is not None and close_min is not None:
                 if start_min < open_min or end_min > close_min:
+                    s_label = f"（{season_note}）" if season_note else ""
                     errors.append(
-                        f"{label} ({poi['name']}): 排期 {item['start_time']}-{item['end_time']} 超出营业时间 {poi['open_time']}-{poi['close_time']}。"
+                        f"{label} ({poi['name']}): 排期 {item['start_time']}-{item['end_time']} 超出营业时间 {eff_open}-{eff_close}{s_label}。"
                     )
 
             # 特殊约束：最早出发/最晚结束
@@ -316,8 +339,19 @@ def validate_itinerary(
                     f"{label} ({poi['name']}): 仅安排 {actual_dur} 分钟，明显短于建议时长 {rec_dur} 分钟。"
                 )
 
-            # 时间重叠与通勤耗时检查
-            if prev_poi is not None and prev_end_min is not None:
+            # 时间重叠与通勤耗时检查（若行程首项未列出发站但传入了 origin_poi_id，补算首段交通费用与耗时提示）
+            if prev_poi is None and item_idx == 1 and origin_poi_id and origin_poi_id in POI_MAP and pid != origin_poi_id:
+                first_mode = str(item.get("travel_mode_from_prev", "metro")).strip().lower()
+                if first_mode not in ("walk", "metro", "taxi"):
+                    first_mode = "metro"
+                first_transit = estimate_transit(POI_MAP[origin_poi_id], poi, mode=first_mode)
+                day_transit += first_transit["cost_cny"]
+                if earliest_min is not None and (start_min - earliest_min) < first_transit["duration_min"]:
+                    errors.append(
+                        f"{label} ({poi['name']}): 从出发站 {POI_MAP[origin_poi_id]['name']} 乘 {first_mode} "
+                        f"预计需 {first_transit['duration_min']} 分钟，早于/紧邻最早出发时间 {earliest_start}。"
+                    )
+            elif prev_poi is not None and prev_end_min is not None:
                 mode = str(item.get("travel_mode_from_prev", "metro")).strip().lower()
                 if mode not in ("walk", "metro", "taxi"):
                     warnings.append(f"{label}: 未知交通方式 '{mode}'，已按 metro 核算。")
@@ -707,6 +741,7 @@ def get_tool_schemas(detailed: bool = True) -> list[dict[str, Any]]:
                         "avoid_high_walking": {"type": "boolean", "description": "用户要求少步行/带老人时设为 true"},
                         "earliest_start": {"type": "string", "description": "用户要求最早出发时间 HH:MM，如 '10:00'"},
                         "latest_end": {"type": "string", "description": "用户要求最晚结束时间 HH:MM，如 '18:00'"},
+                        "origin_poi_id": {"type": "string", "description": "可选：出发枢纽 ID（如 'GZ_STATION_MAIN'），当 items[0] 未列出出发站时自动补算首段交通"},
                     },
                     "required": ["itinerary"],
                 },

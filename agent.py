@@ -59,6 +59,7 @@ class RunResult:
     cost_cny_ref: float
     latency_sec: float
     trajectory: list[dict[str, Any]] = field(default_factory=list)
+    step_usages: list[dict[str, Any]] = field(default_factory=list)
     timestamp: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
     error_message: str | None = None
 
@@ -94,6 +95,7 @@ class TravelAgent:
         cb_threshold: int = AGENT_CIRCUIT_BREAKER_THRESHOLD,
         temperature: float = AGENT_TEMPERATURE,
         confirm_fn: ConfirmationCallback | None = None,
+        pinned_constraints: dict[str, Any] | None = None,
         verbose: bool = False,
     ) -> None:
         self.group = group.upper()
@@ -103,13 +105,21 @@ class TravelAgent:
         self.max_steps = max_steps
         self.cb_threshold = cb_threshold
         self.temperature = temperature
+        self.pinned_constraints = dict(pinned_constraints or {})
         self.verbose = verbose
 
-        # A: 完整基线 | B: 提示词与工具描述消融 | C: 关闭 Harness 门控/提醒/包裹
+        # 严格控制变量：
+        # A: 完整基线（SOP + 完整 ACI + Harness）
+        # B: 仅消融提示词与工具描述（Harness/状态栏/未校验提醒与 A 组完全一致）
+        # C: 仅消融 Harness（提示词与工具描述与 A 组完全一致）
         if self.group == "B":
             self.system_prompt = ABLATED_SYSTEM_PROMPT
             self.tool_schemas = get_tool_schemas(detailed=False)
-            self.harness = TravelHarness(enable_harness=True, confirm_fn=confirm_fn)
+            self.harness = TravelHarness(
+                enable_harness=True,
+                confirm_fn=confirm_fn,
+                pinned_constraints=self.pinned_constraints,
+            )
         elif self.group == "C":
             self.system_prompt = BASELINE_SYSTEM_PROMPT
             self.tool_schemas = get_tool_schemas(detailed=True)
@@ -117,7 +127,11 @@ class TravelAgent:
         else:
             self.system_prompt = BASELINE_SYSTEM_PROMPT
             self.tool_schemas = get_tool_schemas(detailed=True)
-            self.harness = TravelHarness(enable_harness=True, confirm_fn=confirm_fn)
+            self.harness = TravelHarness(
+                enable_harness=True,
+                confirm_fn=confirm_fn,
+                pinned_constraints=self.pinned_constraints,
+            )
 
         if not self.api_key:
             raise ValueError("未检测到 DEEPSEEK_API_KEY，请在项目根目录创建 .env 并填入有效密钥。")
@@ -133,22 +147,33 @@ class TravelAgent:
         messages: list[dict[str, Any]] = [{"role": "system", "content": self.system_prompt}]
         messages.extend(trajectory)
         status_bar = self.harness.build_status_bar(state)
-        if status_bar and self.group != "B":
-            # 以只读 user 元提示追加在最末尾，不破坏前面已缓存的轨迹前缀
+        if status_bar:
+            # 以只读 user 元提示追加在最末尾，不改动前序消息（但动态内容本身可能影响最末段缓存）
             messages.append({"role": "user", "content": status_bar})
         return messages
 
-    def run(self, user_query: str, case_id: str = "INTERACTIVE", save_log: bool = True) -> RunResult:
+    def run(
+        self,
+        user_query: str,
+        case_id: str = "INTERACTIVE",
+        save_log: bool = True,
+        history: list[dict[str, Any]] | None = None,
+        pinned_constraints: dict[str, Any] | None = None,
+    ) -> RunResult:
         t0 = time.time()
+        effective_pinned = dict(pinned_constraints if pinned_constraints is not None else self.pinned_constraints)
         state = AgentState(
             max_steps=self.max_steps,
             cb_threshold=self.cb_threshold,
             enable_harness=self.harness.enable_harness,
+            pinned_constraints=effective_pinned,
         )
-        trajectory: list[dict[str, Any]] = [{"role": "user", "content": user_query}]
+        trajectory: list[dict[str, Any]] = list(history or [])
+        trajectory.append({"role": "user", "content": user_query})
         tool_call_names: list[str] = []
         last_itinerary: dict[str, Any] | None = None
         last_validation_result: dict[str, Any] | None = None
+        step_usages: list[dict[str, Any]] = []
 
         total_prompt_tokens = 0
         total_cache_hit_tokens = 0
@@ -179,9 +204,20 @@ class TravelAgent:
 
             usage = getattr(resp, "usage", None)
             if usage:
-                total_prompt_tokens += int(getattr(usage, "prompt_tokens", 0) or 0)
-                total_completion_tokens += int(getattr(usage, "completion_tokens", 0) or 0)
-                total_cache_hit_tokens += _extract_cache_hit_tokens(usage)
+                pt = int(getattr(usage, "prompt_tokens", 0) or 0)
+                ct = int(getattr(usage, "completion_tokens", 0) or 0)
+                ht = _extract_cache_hit_tokens(usage)
+                total_prompt_tokens += pt
+                total_completion_tokens += ct
+                total_cache_hit_tokens += ht
+                step_usages.append(
+                    {
+                        "step": step,
+                        "prompt_tokens": pt,
+                        "cache_hit_tokens": ht,
+                        "completion_tokens": ct,
+                    }
+                )
 
             msg = resp.choices[0].message
             reasoning = getattr(msg, "reasoning_content", None)
@@ -208,7 +244,7 @@ class TravelAgent:
             # 无工具调用 -> 尝试结束
             if not raw_tool_calls:
                 allowed, remind_text = self.harness.check_final_response_allowed(user_query, state)
-                if not allowed and self.group != "B":
+                if not allowed:
                     if self.verbose:
                         print(f"  [Harness 提醒] {remind_text}")
                     trajectory.append({"role": "user", "content": remind_text})
@@ -225,42 +261,40 @@ class TravelAgent:
                     t_args = json.loads(tc.function.arguments) if tc.function.arguments else {}
                     if not isinstance(t_args, dict):
                         raise ValueError("tool arguments 必须是 JSON 对象")
+                    parse_error: str | None = None
                 except Exception as exc:
                     t_args = {}
-                    raw_res = {"error": f"工具参数 JSON 解析失败: {exc}；原始输入: {tc.function.arguments}"}
+                    parse_error = f"工具参数 JSON 解析失败: {exc}；原始输入: {tc.function.arguments}"
+
+                if parse_error is not None:
+                    raw_res = {"error": parse_error}
                     obs = self.harness.verify_and_wrap(t_name, raw_res, state)
-                    trajectory.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tc.id,
-                            "name": t_name,
-                            "content": self.harness.format_tool_result(obs),
-                        }
-                    )
-                    continue
-
-                if self.verbose:
-                    print(f"  -> Tool Call: {t_name}({json.dumps(t_args, ensure_ascii=False)[:180]})")
-
-                # 1. 执行前约束
-                allowed, block_reason = self.harness.constrain(t_name, t_args, state)
-                if not allowed:
-                    obs = {"error": block_reason, "blocked_by_harness": True}
-                    state.total_tool_calls += 1
-                    if self.verbose:
-                        print(f"  <- [BLOCKED] {block_reason}")
                 else:
-                    # 2. 执行工具（保持参数保真性）
-                    raw_res = execute_tool(t_name, t_args)
-                    # 记录最新一次被核验的行程，方便离线确定性评估
-                    if t_name == "validate_itinerary" and isinstance(t_args.get("itinerary"), dict):
-                        last_itinerary = t_args["itinerary"]
-                        last_validation_result = raw_res
-                    # 3. 执行后验证与来源隔离
-                    obs = self.harness.verify_and_wrap(t_name, raw_res, state)
                     if self.verbose:
-                        preview = json.dumps(obs, ensure_ascii=False)[:220]
-                        print(f"  <- Result: {preview}")
+                        print(f"  -> Tool Call: {t_name}({json.dumps(t_args, ensure_ascii=False)[:180]})")
+
+                    # 0. 运行时硬约束绑定（防止模型漏传/删减 validate_itinerary 的约束参数）
+                    t_args = self.harness.enforce_constraints_on_args(t_name, t_args, state)
+
+                    # 1. 执行前约束
+                    allowed, block_reason = self.harness.constrain(t_name, t_args, state)
+                    if not allowed:
+                        obs = {"error": block_reason, "blocked_by_harness": True}
+                        state.total_tool_calls += 1
+                        if self.verbose:
+                            print(f"  <- [BLOCKED] {block_reason}")
+                    else:
+                        # 2. 执行工具（保持参数保真性）
+                        raw_res = execute_tool(t_name, t_args)
+                        # 记录最新一次被核验的行程，方便离线确定性评估
+                        if t_name == "validate_itinerary" and isinstance(t_args.get("itinerary"), dict):
+                            last_itinerary = t_args["itinerary"]
+                            last_validation_result = raw_res
+                        # 3. 执行后验证与来源隔离
+                        obs = self.harness.verify_and_wrap(t_name, raw_res, state)
+                        if self.verbose:
+                            preview = json.dumps(obs, ensure_ascii=False)[:220]
+                            print(f"  <- Result: {preview}")
 
                 trajectory.append(
                     {
@@ -271,7 +305,7 @@ class TravelAgent:
                     }
                 )
 
-                # 熔断器触发检查
+                # 熔断器触发检查（同时覆盖 JSON 解析失败与工具执行失败分支）
                 if state.tripped_tool:
                     stop_reason = "circuit_breaker"
                     final_answer = (
@@ -323,6 +357,7 @@ class TravelAgent:
             cost_cny_ref=float(cost_info["cost_cny_ref"]),
             latency_sec=round(time.time() - t0, 2),
             trajectory=trajectory,
+            step_usages=step_usages,
             error_message=error_message,
         )
 

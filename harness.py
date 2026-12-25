@@ -45,6 +45,8 @@ class AgentState:
     final_reprompt_done: bool = False
     # 当 enable_harness=False 时（消融组 C），关闭门控、强制核验提醒与纠正统计
     enable_harness: bool = True
+    # 由外部运行时绑定的硬约束（防止模型调用 validate_itinerary 时漏传或删减约束）
+    pinned_constraints: dict[str, Any] = field(default_factory=dict)
 
 
 def _wrap_external_text(text: str, source: str) -> str:
@@ -63,9 +65,58 @@ class TravelHarness:
         self,
         enable_harness: bool = True,
         confirm_fn: ConfirmationCallback | None = None,
+        pinned_constraints: dict[str, Any] | None = None,
     ) -> None:
         self.enable_harness = enable_harness
         self.confirm_fn = confirm_fn or default_deny_confirmation
+        self.pinned_constraints = dict(pinned_constraints or {})
+
+    def enforce_constraints_on_args(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        state: AgentState,
+    ) -> dict[str, Any]:
+        """执行前把受信任运行时绑定的硬约束合并进 validate_itinerary 参数，防止模型漏传/删减约束绕过校验。"""
+        if not self.enable_harness or tool_name != "validate_itinerary":
+            return arguments
+        pinned = self.pinned_constraints or state.pinned_constraints
+        if not pinned:
+            return arguments
+        merged = dict(arguments)
+        overridden: list[str] = []
+        if "total_budget_cny" in pinned and pinned["total_budget_cny"] is not None:
+            model_b = merged.get("total_budget_cny")
+            if model_b is None or model_b > pinned["total_budget_cny"]:
+                merged["total_budget_cny"] = pinned["total_budget_cny"]
+                overridden.append("total_budget_cny")
+        if pinned.get("required_poi_ids"):
+            existing = list(merged.get("required_poi_ids") or [])
+            missing = [rid for rid in pinned["required_poi_ids"] if rid not in existing]
+            if missing:
+                merged["required_poi_ids"] = existing + missing
+                overridden.append("required_poi_ids")
+        if pinned.get("avoid_high_walking") and not merged.get("avoid_high_walking"):
+            merged["avoid_high_walking"] = True
+            overridden.append("avoid_high_walking")
+        if pinned.get("earliest_start") and not merged.get("earliest_start"):
+            merged["earliest_start"] = pinned["earliest_start"]
+            overridden.append("earliest_start")
+        if pinned.get("latest_end") and not merged.get("latest_end"):
+            merged["latest_end"] = pinned["latest_end"]
+            overridden.append("latest_end")
+        if pinned.get("origin_poi_id") and not merged.get("origin_poi_id"):
+            merged["origin_poi_id"] = pinned["origin_poi_id"]
+            overridden.append("origin_poi_id")
+        if overridden:
+            state.blocked_actions.append(
+                {
+                    "step": state.current_step,
+                    "tool": tool_name,
+                    "reason": f"Harness 补齐/锁定被模型遗漏或放宽的硬约束: {', '.join(overridden)}",
+                }
+            )
+        return merged
 
     def build_status_bar(self, state: AgentState) -> str:
         """构建轻量 Agent 状态栏（教材第 2.4 节）。"""
