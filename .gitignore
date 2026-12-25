@@ -1,0 +1,18 @@
+# 敏感配置（切勿提交真实密钥）
+.env
+.env.*
+!.env.example
+
+# 虚拟环境与 IDE 配置
+.venv/
+venv/
+.idea/
+__pycache__/
+*.pyc
+*.pyo
+~$*.docx
+
+# 运行时临时缓存与草稿
+logs/weather_cache.json
+logs/drafts/
+logs/runs/A_CLI_DEMO.json

@@ -1,0 +1,87 @@
+{
+  "city": "广州",
+  "note": "本地确定性模拟天气预报，用于可复现的行程规划与边界实验。",
+  "forecasts": {
+    "2026-10-10": {
+      "weekday": "Saturday",
+      "condition": "晴",
+      "temp_min_c": 22,
+      "temp_max_c": 30,
+      "rain_prob": 0.1,
+      "outdoor_suitable": true,
+      "advisory": "日照充足，适合户外公园与老街步行，注意防晒补水。"
+    },
+    "2026-10-11": {
+      "weekday": "Sunday",
+      "condition": "多云",
+      "temp_min_c": 21,
+      "temp_max_c": 28,
+      "rain_prob": 0.2,
+      "outdoor_suitable": true,
+      "advisory": "微风舒适，全天适合室内外结合游览。"
+    },
+    "2026-10-12": {
+      "weekday": "Monday",
+      "condition": "小雨转多云",
+      "temp_min_c": 20,
+      "temp_max_c": 26,
+      "rain_prob": 0.45,
+      "outdoor_suitable": true,
+      "advisory": "上午有短时小雨，建议随身带伞；注意多数博物馆周一闭馆。"
+    },
+    "2026-10-13": {
+      "weekday": "Tuesday",
+      "condition": "晴间多云",
+      "temp_min_c": 21,
+      "temp_max_c": 29,
+      "rain_prob": 0.15,
+      "outdoor_suitable": true,
+      "advisory": "适合老城文化游；特别提示陈家祠例行周二闭馆。"
+    },
+    "2026-10-14": {
+      "weekday": "Wednesday",
+      "condition": "多云",
+      "temp_min_c": 22,
+      "temp_max_c": 29,
+      "rain_prob": 0.2,
+      "outdoor_suitable": true,
+      "advisory": "气温偏暖，适合珠江新城与越秀片区游览。"
+    },
+    "2026-10-15": {
+      "weekday": "Thursday",
+      "condition": "暴雨伴雷电",
+      "temp_min_c": 20,
+      "temp_max_c": 24,
+      "rain_prob": 0.92,
+      "outdoor_suitable": false,
+      "advisory": "全天有强降水及雷电预警，不适合登山、户外公园漫步与珠江夜游，请优先安排全室内场馆与商圈。"
+    },
+    "2026-10-16": {
+      "weekday": "Friday",
+      "condition": "晴",
+      "temp_min_c": 21,
+      "temp_max_c": 28,
+      "rain_prob": 0.05,
+      "outdoor_suitable": true,
+      "advisory": "雨后放晴能见度高，非常适合登高与拍摄夜景。"
+    },
+    "2026-10-17": {
+      "weekday": "Saturday",
+      "condition": "雷阵雨转暴雨",
+      "temp_min_c": 21,
+      "temp_max_c": 25,
+      "rain_prob": 0.88,
+      "outdoor_suitable": false,
+      "advisory": "午后至夜间有暴雨，请将户外景点替换为博物馆、美术馆或大型室内商场。"
+    },
+    "2026-10-18": {
+      "weekday": "Sunday",
+      "condition": "晴",
+      "temp_min_c": 22,
+      "temp_max_c": 29,
+      "rain_prob": 0.1,
+      "outdoor_suitable": true,
+      "advisory": "天气晴朗，适合西关老街与珠江畔休闲漫步。"
+    }
+  }
+}
